@@ -5,11 +5,14 @@ A simple vibe coded script to baseline shell commands for detection of oddities 
 Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on 3.9 and 3.14, macOS; written for Linux and BSD too).
 
-- **First run:** counts each command in every user's shell history and saves the baseline.
+- **First run:** counts each command in every user's shell history and saves the baseline
+  (and reports `--watch` commands already in it).
 - **Each later run:** prints one line per alert, then updates the baseline:
   - `new`: a command never seen before on this system
   - `spike`: used at least 30 times and at least 10x what its baseline share predicts
   - `watch`: a command from `--watch` was used
+  - `newuser`: an account with no history before now has some (e.g. a service account's first shell use)
+  - `shrink`: an account's history fell below half its last size (wiped, deleted or unreadable)
 
 Later runs print nothing when there is nothing to report.
 
@@ -26,12 +29,17 @@ Run it once for the baseline, then again to recheck, e.g. from root's crontab ev
 */10 * * * * /usr/bin/python3 /opt/cmdhist.py --watch ss,zz --state /var/lib/cmdhist.json --syslog >> /var/log/cmdhist.log
 ```
 
+The state file is mode 0644 for easy collection, but may hold a password mistyped at the prompt;
+if you collect it as root, start the cron line with `umask 077;` to make it 0600.
+
 Alert lines:
 
 ```
 2026-12-22T03:11:19Z web01 cmdhist: alert=watch cmd=ss count=1 user=bob
 2026-12-22T03:11:19Z web01 cmdhist: alert=new cmd=nmap count=1 user=bob
 2026-12-22T03:11:19Z web01 cmdhist: alert=spike cmd=git count=35 expected=0.4
+2026-12-22T03:11:19Z web01 cmdhist: alert=newuser count=3 user=postgres
+2026-12-22T03:11:19Z web01 cmdhist: alert=shrink count=0 was=812 user=bob
 ```
 
 ## Options
@@ -39,6 +47,7 @@ Alert lines:
 | Option | Meaning |
 |---|---|
 | `--watch ss,zz` | commands that always alert when used |
+| `--ignore ls,cd` | commands that never raise `new` or `spike` (still counted; `--watch` wins) |
 | `--state FILE` | baseline and analysis file (default `~/.cmdhist.json`) |
 | `--syslog` | also send alerts to syslog (warning level) |
 | `-f FILE` | read only these history files (repeatable) |
@@ -50,7 +59,7 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 
 ## The analysis file
 
-`--state` is one JSON document per machine; collect it from each machine to compare a fleet.
+`--state` is one JSON document per machine (shortened below); collect it from each machine to compare a fleet.
 
 ```json
 {
@@ -58,25 +67,33 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
  "host": "web01",
  "time": "2026-12-22T03:13:18Z",
  "machine": {"total": 1200, "unique": 80, "commands": {"cd": 467, "ss": 2}},
- "users":   {"bob": {"total": 935, "unique": 61, "commands": {"cd": 400, "ss": 2}}}
+ "users":   {"bob": {"total": 935, "unique": 61, "commands": {"cd": 400, "ss": 2}}},
+ "seen":    ["cd", "nmap", "ss"]
 }
 ```
 
 - Counts are per program: `sudo`, `env`, `VAR=x` prefixes and paths are stripped, so
   `/usr/sbin/ss -tlnp` and `sudo ss` both count as `ss`.
 - A user's counts combine all their history files; the user is the file's owner. Time is UTC.
+- `seen` lists every command ever seen on the machine, so one that drops out of a full history
+  file is not `new` when it comes back.
 
 ## Limits
 
+- **Warning: a history file over 10 MB is skipped, so that history is not checked at all.** Each run says
+  so only in a `skipped` note on stderr, which cron mails and the log above does not get. A file that grows
+  past the limit may also raise `shrink`, once. To check larger files, raise `MAX_BYTES` in `cmdhist.py`.
+- Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
+  as `timeout`, so `--watch nmap` misses both.
 - Shells usually write history when a session ends, so commands can show up late.
 - Users can edit or turn off their own history; this is not an audit trail (use auditd).
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`
   drop repeats, so compare machines knowing their history settings.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
-- A history file unreadable on one run is treated as all new when it becomes readable again.
-- Found history files that are symlinks, not owned by the home's account, or over 50 MB are
-  skipped with a note on stderr, so users cannot make root read other files (`-f` files over
-  50 MB are an error).
+- A history file unreadable on one run raises `shrink`, then `newuser` when it is readable again.
+- Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
+  more than 10,000 distinct commands are skipped with a note on stderr, so users cannot make root
+  read other files or flood the alerts and state (`-f` files over these limits are an error).
 - A hung network-mounted home blocks the run; check that runs are not piling up.
 
 ## License

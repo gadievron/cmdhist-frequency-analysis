@@ -5,12 +5,15 @@ The first run counts how often each command appears in every user's shell
 history and saves that as the baseline. Each later run (e.g. from cron every
 M minutes) prints one line per alert and updates the baseline:
 
-  new    a command never seen before on this system
-  spike  a command used far more than its baseline share predicts
-  watch  a command from --watch was used
+  new      a command never seen before on this system
+  spike    a command used far more than its baseline share predicts
+  watch    a command from --watch was used
+  newuser  an account with no history before now has some
+  shrink   an account's history fell below half its last size (wiped, deleted or unreadable)
 
 The --state file is the analysis: one JSON document per machine (schema
-"cmdhist/1": host, UTC time, command counts for the machine and each user),
+"cmdhist/1": host, UTC time, command counts for the machine and each user,
+and every command ever seen on the machine),
 so files collected from many machines compare directly.
 
 Python 3 standard library only. Reads history files; writes only --state.
@@ -34,8 +37,13 @@ from collections import Counter
 SCHEMA = "cmdhist/1"
 SPIKE_MIN = 30          # a spike needs at least this many new uses
 SPIKE_FACTOR = 10       # and this many times the uses its baseline share predicts
+SHRINK = 0.5            # alert when an account's history falls below this share of its last size
 MAX_LINE = 1000         # only the start of a line is parsed: the program name is there
-MAX_BYTES = 50 << 20    # larger history files are skipped (a sparse file could exhaust memory)
+# WARNING: a history file over this size is skipped, so that history is NOT checked (stderr says so
+# on every run). Raise it for accounts with very large histories: parse time grows with it, and any
+# user can fill a file up to it to slow root's run.
+MAX_BYTES = 10 << 20
+MAX_COMMANDS = 10000    # files with more distinct commands are skipped too (they would flood alerts and the state)
 
 HOMES = ["/root", "/var/root", "/home/*", "/Users/*", "~"]
 HISTORY_FILES = [".bash_history", ".zsh_history", ".histfile", ".history",
@@ -44,23 +52,37 @@ HISTORY_FILES = [".bash_history", ".zsh_history", ".histfile", ".history",
                  ".config/nushell/history.txt",
                  "Library/Application Support/nushell/history.txt"]
 WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "builtin", "noglob"}
-WRAPPER_ARG_FLAGS = {"-u", "-g", "-n", "-C", "-h", "-a"}
+WRAPPER_ARG_FLAGS = {"sudo": {"-u", "-g", "-C", "-h", "-a", "-p"}, "doas": {"-u", "-C", "-a"},
+                     "env": {"-u", "-C", "-a"}, "nice": {"-n"}, "exec": {"-a"}}  # flags that take a value
 
 
 def history_files(homes=None):
     """Every known history file under the given home directories (globs allowed),
-    mapped to the uid that owns its home. By default: HOMES plus every account's home."""
+    mapped to the uid that owns its home. By default: HOMES plus every account's home.
+    Only regular files owned by that uid count for de-duplication, so a user's symlink
+    cannot hide another user's file; anything else is listed for read_history to refuse."""
     if homes is None:
         homes = HOMES + sorted({glob.escape(p.pw_dir) for p in pwd.getpwall()})
     seen, out = set(), {}
     for pattern in homes:
         for home in sorted(glob.glob(os.path.expanduser(pattern))):
+            try:
+                uid = os.stat(home).st_uid
+            except OSError:
+                continue                                  # broken link or unreachable home
             for name in HISTORY_FILES:
                 p = os.path.join(home, name)
-                real = os.path.realpath(p)
-                if os.path.isfile(p) and real not in seen:
-                    seen.add(real)
-                    out[p] = os.stat(home).st_uid
+                try:
+                    st = os.lstat(p)
+                except OSError:
+                    continue
+                if stat.S_ISDIR(st.st_mode):
+                    continue
+                if stat.S_ISREG(st.st_mode) and st.st_uid == uid:
+                    if (st.st_dev, st.st_ino) in seen:
+                        continue
+                    seen.add((st.st_dev, st.st_ino))
+                out[p] = uid
     return out
 
 
@@ -73,28 +95,29 @@ def read_history(path, uid=None):
         st = os.fstat(f.fileno())
         if uid is not None and not (stat.S_ISREG(st.st_mode) and st.st_uid == uid):
             raise OSError(errno.EPERM, "not a regular file owned by the home's account")
-        if st.st_size > MAX_BYTES:
+        data = f.read(MAX_BYTES + 1)                      # bounded: the file may grow or be a pipe
+        if len(data) > MAX_BYTES:
             raise OSError(errno.EFBIG, "larger than %d MB" % (MAX_BYTES >> 20))
-        lines = f.read().decode("utf-8", "replace").splitlines()
-    cmds, buf = [], ""
+        lines = data.decode("utf-8", "replace").splitlines()
+    cmds, parts = [], []
     for line in lines:
-        if not buf:
+        if not parts:
             if re.match(r"#\+?\d{9,11}$|  when: |  paths:|    - ", line):
                 continue                                  # timestamps, fish metadata
             line = re.sub(r"^(: \d+:\d+;|- cmd: )", "", line)  # zsh / fish prefixes
-        buf += line
-        if buf.endswith("\\") and not buf.endswith("\\\\"):
-            buf = buf[:-1] + "\n"                         # multi-line command
+        if line.endswith("\\") and not line.endswith("\\\\"):
+            parts.append(line[:-1])                       # multi-line command
             continue
-        if buf.strip():
-            cmds.append(buf)
-        buf = ""
-    return cmds
+        cmds.append("\n".join(parts + [line]))
+        parts = []
+    cmds.append("\n".join(parts))                         # a last line that ends in a backslash
+    return [c for c in cmds if c.strip()]
 
 
 def base_command(line):
     """The program a command line runs: skips VAR=x, sudo/env/etc. and paths.
-    Whitespace and control characters become '?', so each alert stays one line."""
+    Whitespace and non-printable characters become '?', so each alert stays one line
+    and shows what it holds."""
     first = re.split(r"\|\||&&|[|;&]", line.strip()[:MAX_LINE], maxsplit=1)[0].strip()
     try:
         toks = shlex.split(first)
@@ -107,10 +130,12 @@ def base_command(line):
             i += 1
         elif t in WRAPPERS:
             wrapper, i = t, i + 1
+        elif wrapper == "command" and t in ("-v", "-V"):
+            return wrapper                                # only looks the name up
         elif wrapper and t.startswith("-"):
-            i += 2 if t in WRAPPER_ARG_FLAGS else 1
+            i += 2 if t in WRAPPER_ARG_FLAGS.get(wrapper, ()) else 1
         else:
-            return re.sub(r"[\s\x00-\x1f\x7f]", "?", os.path.basename(t) or t)
+            return "".join(c if c.isprintable() and not c.isspace() else "?" for c in os.path.basename(t) or t)
     return wrapper
 
 
@@ -141,14 +166,19 @@ def build(sources, host, now):
     }
 
 
-def check(prev, cur, watch):
-    """Alerts for document cur against document prev (None on the first run)."""
+def check(prev, cur, watch, ignore=()):
+    """Alerts for document cur against document prev (None on the first run).
+    Commands in ignore never raise new or spike; watch still applies to them."""
     first = prev is None
     prev = prev or {"machine": {"commands": {}}, "users": {}}
     baseline = Counter(prev["machine"]["commands"])
+    known = set(prev.get("seen", ())) | set(baseline)
     alerts, delta = [], Counter()
     for user, summary in sorted(cur["users"].items()):
-        old = prev["users"].get(user, {}).get("commands", {})
+        was = prev["users"].get(user, {})
+        old = was.get("commands", {})
+        if not first and summary["total"] and not was.get("total"):
+            alerts.append("alert=newuser count=%d user=%s" % (summary["total"], user))
         for cmd, n in sorted(summary["commands"].items()):
             d = n if first else n - old.get(cmd, 0)
             if d <= 0:
@@ -156,15 +186,40 @@ def check(prev, cur, watch):
             delta[cmd] += d
             if cmd in watch:
                 alerts.append("alert=watch cmd=%s count=%d user=%s" % (cmd, d, user))
-            elif not first and baseline[cmd] == 0:
+            elif not first and cmd not in known and cmd not in ignore:
                 alerts.append("alert=new cmd=%s count=%d user=%s" % (cmd, d, user))
     total, new_total = sum(baseline.values()), sum(delta.values())
     for cmd, d in sorted(delta.items()):
-        if baseline[cmd]:
-            expected = new_total * baseline[cmd] / total
+        if cmd in known and cmd not in ignore:
+            expected = new_total * baseline[cmd] / max(total, 1)
             if d >= SPIKE_MIN and d >= SPIKE_FACTOR * expected:
                 alerts.append("alert=spike cmd=%s count=%d expected=%.1f" % (cmd, d, expected))
+    for user, summary in sorted(prev["users"].items()):
+        left = cur["users"].get(user, {}).get("total", 0)
+        if left < SHRINK * summary["total"]:
+            alerts.append("alert=shrink count=%d was=%d user=%s" % (left, summary["total"], user))
     return alerts
+
+
+def save(path, doc):
+    """Write doc as JSON to path in one step: a failed write leaves the old file as it was."""
+    tmp = "%s.%d.tmp" % (path, os.getpid())               # per-run name: concurrent runs never collide
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(doc, f, indent=1, sort_keys=True)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)                                # only the file this run created
+        except OSError:
+            pass                                          # keep the original error
+        raise
+
+
+def names(text):
+    """A comma-separated option as a set of command names."""
+    return {n.strip() for n in text.split(",") if n.strip()}
 
 
 def main(argv=None):
@@ -172,7 +227,9 @@ def main(argv=None):
     ap.add_argument("-f", "--file", action="append", help="history file (repeatable; default: all users')")
     ap.add_argument("--state", default=os.path.expanduser("~/.cmdhist.json"),
                     help="analysis/baseline file, also the file to collect (default ~/.cmdhist.json)")
-    ap.add_argument("--watch", default="", help="comma-separated commands to always alert on, e.g. ss,nc")
+    ap.add_argument("--watch", type=names, default="", help="comma-separated commands to always alert on, e.g. ss,nc")
+    ap.add_argument("--ignore", type=names, default="",
+                    help="comma-separated commands that never raise new or spike alerts, e.g. ls,cd")
     ap.add_argument("--syslog", action="store_true", help="also send alerts to syslog")
     a = ap.parse_args(argv)
 
@@ -181,6 +238,8 @@ def main(argv=None):
     for path, uid in files.items():
         try:
             counts = Counter(filter(None, map(base_command, read_history(path, uid))))
+            if len(counts) > MAX_COMMANDS:
+                raise OSError(errno.EFBIG, "more than %d distinct commands" % MAX_COMMANDS)
             sources.append((user_name(os.stat(path).st_uid if uid is None else uid), counts))
         except OSError as e:
             if a.file:
@@ -197,26 +256,33 @@ def main(argv=None):
             if not isinstance(prev, dict) or prev.get("schema") != SCHEMA:
                 raise ValueError("not a %s document" % SCHEMA)
         try:
-            alerts = check(prev, cur, {w.strip() for w in a.watch.split(",") if w.strip()})
+            alerts = check(prev, cur, a.watch, a.ignore)
+            seen = set(cur["machine"]["commands"])
+            if prev:
+                seen.update(prev.get("seen", ()), prev["machine"]["commands"])
+            cur["seen"] = sorted(seen)
         except (KeyError, TypeError, AttributeError) as e:
             raise ValueError("malformed (%s: %s)" % (type(e).__name__, e))
-        tmp = "%s.%d.tmp" % (a.state, os.getpid())     # per-run name: concurrent runs never collide
-        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644), "w") as f:
-            json.dump(cur, f, indent=1, sort_keys=True)
-        os.replace(tmp, a.state)
     except (OSError, ValueError) as e:
         ap.error("state file %s: %s" % (a.state, e))
 
-    if prev is None:
-        print("cmdhist: baseline saved to %s" % a.state)
-    for alert in alerts:
+    for alert in alerts:                                  # before saving: a failed run repeats its alerts
         print(now, cur["host"], "cmdhist:", alert)
     if alerts and a.syslog:
         import syslog
         for alert in alerts:
             syslog.syslog(syslog.LOG_WARNING, alert)
+    sys.stdout.flush()                                    # under cron output is buffered: fail now, not at exit
+
+    try:
+        save(a.state, cur)
+    except OSError as e:
+        ap.error("state file %s: %s" % (a.state, e))
+    if prev is None:
+        print("cmdhist: baseline saved to %s" % a.state)
     return 0
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(errors="backslashreplace")     # a name the locale lacks must not stop the run
     sys.exit(main())
