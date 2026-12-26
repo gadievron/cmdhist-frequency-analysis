@@ -3,7 +3,7 @@
 A simple vibe coded script to baseline shell commands for detection of oddities and anomalies, for ARTEX and AoF detection.
 
 Baselines shell command usage on a system, then alerts on changes.
-One file, Python 3 standard library only (tested on 3.9 and 3.14, macOS; written for Linux and BSD too).
+One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
 
 - **First run:** counts each command in every user's shell history and saves the baseline
   (and reports `--watch` commands already in it).
@@ -90,7 +90,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`
   drop repeats, so compare machines knowing their history settings.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
-- A history file unreadable on one run raises `shrink`, then `newuser` when it is readable again.
+- A history file unreadable on one run may raise `shrink`; once readable again, its commands count as new uses,
+  so `watch`, `spike` or `newuser` may fire.
 - Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
   more than 10,000 distinct commands are skipped with a note on stderr, so users cannot make root
   read other files (`-f` files over these limits are an error).

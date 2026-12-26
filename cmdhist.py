@@ -53,7 +53,9 @@ HISTORY_FILES = [".bash_history", ".zsh_history", ".histfile", ".history",
                  ".local/share/powershell/PSReadLine/ConsoleHost_history.txt",
                  ".config/nushell/history.txt",
                  "Library/Application Support/nushell/history.txt"]
+# matched by name, so a script called ./time counts as what follows it
 WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "builtin", "noglob"}
+# with a flag not listed, its value is taken for the program: sudo -U bob, sudo --user bob, time -o file
 WRAPPER_ARG_FLAGS = {"sudo": {"-u", "-g", "-C", "-h", "-a", "-p"}, "doas": {"-u", "-C", "-a"},
                      "env": {"-u", "-C", "-a"}, "nice": {"-n"}, "exec": {"-a"}}  # flags that take a value
 # up to the first | ; or & that is not quoted or escaped
@@ -103,6 +105,8 @@ def read_history(path, uid=None):
         if len(data) > MAX_BYTES:
             raise OSError(errno.EFBIG, "larger than %d MB" % (MAX_BYTES >> 20))
         lines = [b.decode("utf-8", "replace") for b in data.splitlines()]   # bytes: only \n and \r end a line
+    # edge cases: each line of multi-line quoted text counts as a command, and a comment that ends
+    # in a backslash hides the next command
     cmds, parts = [], []
     for line in lines:
         if not parts:
@@ -129,6 +133,7 @@ def base_command(line):
         toks = first.split()
     i, wrapper = 0, ""
     while i < len(toks):
+        # edge cases: a quoted name is cut at < or >, and ((i=1)) is not counted
         t = re.split("[<>]", toks[i].strip("()"))[0] or toks[i]   # (nc), nc>file
         if re.match(r"[A-Za-z_]\w*=", t):
             i += 1
@@ -207,7 +212,7 @@ def check(prev, cur, watch, ignore=()):
 
 def save(path, doc):
     """Write doc as JSON to path in one step: a failed write leaves the old file as it was."""
-    tmp = "%s.%d.tmp" % (path, os.getpid())               # per-run name: concurrent runs never collide
+    tmp = "%s.%d.tmp" % (path, os.getpid())               # per-run name: live runs never collide; a kill leaves it
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     try:
         with os.fdopen(fd, "w") as f:
@@ -245,7 +250,8 @@ def main(argv=None):
             sources.append((user_name(os.stat(path).st_uid if uid is None else uid), counts))
         except OSError as e:
             if a.file:
-                ap.error(str(e))
+                ap.error("%s: %s" % (path, e.strerror))
+            # its account may shrink now; once readable again, all its commands count as new uses
             print("cmdhist: skipped %s: %s" % (path, e.strerror), file=sys.stderr)
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     cur = build(sources, socket.gethostname(), now)
@@ -266,13 +272,14 @@ def main(argv=None):
         cur["seen"] = sorted(seen)
     except (OSError, ValueError) as e:
         ap.error("state file %s: %s" % (a.state, e))
-    except (KeyError, TypeError, AttributeError) as e:
+    except (KeyError, TypeError, AttributeError) as e:    # absurdly deep JSON still gives a traceback
         ap.error("state file %s: malformed (%s: %s)" % (a.state, type(e).__name__, e))
 
     for alert in alerts:                                  # before saving: a failed run repeats its alerts
         print(now, cur["host"], "cmdhist:", alert)
     if alerts and a.syslog:
         import syslog
+        # own loop, so a failed print sends none; if the flush below fails, the next run sends these again
         for alert in alerts:
             syslog.syslog(syslog.LOG_WARNING, alert)
     sys.stdout.flush()                                    # under cron output is buffered: fail now, not at exit
