@@ -6,7 +6,7 @@ Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
 
 - **First run:** counts each command in every user's shell history, saves the baseline and raises `baseline`
-  (and reports `--watch` commands already in it, and skipped files and homes).
+  (and reports `--watch` commands already in it, and anything it could not fully check).
 - **Each later run:** prints one line per alert, then updates the baseline:
   - `baseline`: the state file was missing, so a new baseline was started
   - `new`: a command never seen before on this system
@@ -14,8 +14,9 @@ One file, Python 3 standard library only (tested on macOS and Ubuntu with Python
   - `watch`: a command from `--watch` was used
   - `newuser`: an account with no history on the last run now has some (e.g. a service account's first shell use)
   - `shrink`: an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
-  - `skipped`: a history file or home is not being checked (a link, unreadable, too big or not the account's own);
-    raised once, and again if the reason changes
+  - `skipped`: a history file or home is not being checked (a link, unreadable, not the account's own or with
+    too many different commands); raised once, and again if the reason changes
+  - `partial`: only the last 10 MB of a larger history file is being checked; raised once
 
 Later runs print nothing when there is nothing to report. Silence does not prove it is running: every
 successful run updates `time` in the state file, so flag any machine whose `time` is old.
@@ -51,7 +52,8 @@ Alert lines:
 2026-12-22T03:11:19Z web01 cmdhist: alert=spike cmd=git count=35 expected=0.4
 2026-12-22T03:11:19Z web01 cmdhist: alert=newuser count=3 user=postgres
 2026-12-22T03:11:19Z web01 cmdhist: alert=shrink count=0 was=812 user=bob
-2026-12-22T03:11:19Z web01 cmdhist: alert=skipped file=/home/bob/.bash_history user=bob reason=larger than 10 MB
+2026-12-22T03:11:19Z web01 cmdhist: alert=skipped file=/home/bob/.bash_history user=bob reason=Permission denied
+2026-12-22T03:11:19Z web01 cmdhist: alert=partial file=/home/amy/.bash_history user=amy reason=only the last 10 MB checked
 ```
 
 ## Options
@@ -81,7 +83,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
  "machine": {"total": 1200, "unique": 80, "commands": {"cd": 467, "ss": 2}},
  "users":   {"bob": {"total": 935, "unique": 61, "commands": {"cd": 400, "ss": 2}}},
  "seen":    ["cd", "nmap", "ss"],
- "skipped": {"/home/amy/.bash_history": {"user": "amy", "reason": "larger than 10 MB"}}
+ "skipped": {"/home/bob/.bash_history": {"user": "bob", "reason": "Permission denied"}},
+ "partial": {"/home/amy/.bash_history": {"user": "amy", "reason": "only the last 10 MB checked"}}
 }
 ```
 
@@ -95,12 +98,12 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 
 ## Limits
 
-- **Warning: a history file over 10 MB is skipped, so that history is not checked at all.** It raises
-  `skipped` once (and may raise `shrink`), then only a note on stderr each run, which cron mails.
-  To check larger files, raise `MAX_BYTES` in `cmdhist.py`.
-- Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
-  more than 10,000 distinct commands are skipped, so users cannot make root
-  read other files (`-f` files over these limits are an error).
+- **Warning: only the last 10 MB of a history file is checked.** A command with more than that added after it
+  before the next run is missed, and `shrink` does not see older lines go. To check more, raise `MAX_BYTES` in
+  `cmdhist.py`.
+- Found history files that are symlinks or not owned by the home's account are skipped, so users cannot make
+  root read other files. So are those with more than 10,000 distinct commands. A `-f` file with more than that,
+  or over 10 MB, is an error.
 - A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
   its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
 - A home that cannot be opened raises `skipped` once as `/home/bob/.`, then only a note on stderr each run, which
@@ -118,11 +121,12 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
   `shrink` catches bulk loss, not a few removed lines. A zsh set to drop repeats or not to append can raise it too.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`
   drop repeats, so compare machines knowing their history settings.
-- Full history files drop old lines; a use that coincides with an old one dropping off is missed.
+- Full history files drop old lines, and a file over 10 MB moves them out of view; a use that coincides with
+  an old one going is missed.
 - Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
 - Users can slow a run, and make it use a lot of memory, by filling their history files.
-  If `timeout` then stops every run, nothing is checked: raise it, or lower `MAX_BYTES` so those files are skipped.
+  If `timeout` then stops every run, nothing is checked: raise it, or lower `MAX_BYTES` so less of each file is read.
 
 ## License
 
