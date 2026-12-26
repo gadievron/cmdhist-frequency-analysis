@@ -14,7 +14,7 @@ One file, Python 3 standard library only (tested on macOS and Ubuntu with Python
   - `watch`: a command from `--watch` was used
   - `newuser`: an account with no history on the last run now has some (e.g. a service account's first shell use)
   - `shrink`: an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
-  - `skipped`: a history file is not being checked (a link, unreadable, too big or not the account's own);
+  - `skipped`: a history file or home is not being checked (a link, unreadable, too big or not the account's own);
     raised once, and again if the reason changes
 
 Later runs print nothing when there is nothing to report. Silence does not prove it is running: every
@@ -33,7 +33,12 @@ Run it once for the baseline, then again to recheck, e.g. from root's crontab ev
 */10 * * * * /usr/bin/python3 /opt/cmdhist.py --watch ss,zz --state /var/lib/cmdhist.json --syslog >> /var/log/cmdhist.log || logger -p user.warning -t cmdhist.py "alert=failed"
 ```
 
-The last part tells syslog when a run fails. On Linux, start the command with `timeout 300` so a hung run fails too.
+The last part tells syslog when a run fails; while that repeats, the machine is not being checked. On Linux, start
+the command with `timeout 300` so a hung run fails too. In syslog, search for `cmdhist.py: alert=`, because cron
+may log the command line itself.
+
+If the log file cannot be opened, the script does not start and only `alert=failed` is sent.
+If syslog is enough, use `> /dev/null` instead.
 
 The state file is mode 0644 for easy collection, but may hold a password mistyped at the prompt;
 if you collect it as root, start the cron line with `umask 077;` to make it 0600.
@@ -98,15 +103,17 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
   read other files (`-f` files over these limits are an error).
 - A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
   its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
-- A history in a folder that cannot be opened is missed without a `skipped` alert or note. This can
-  happen even to root, on network homes (NFS `root_squash`).
+- A home that cannot be opened raises `skipped` as `/home/bob/.`: most other homes when not run as root, and
+  even for root on network homes (NFS `root_squash`). A closed folder inside a home, such as `.config`, is
+  missed without an alert.
 - Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
   as `timeout`, so `--watch nmap` misses both.
 - Shells usually write history when a session ends, so commands can show up late. To save after each command,
-  set `PROMPT_COMMAND='history -a'` (bash) or `setopt INC_APPEND_HISTORY` (zsh) system-wide; users can undo it.
+  set `PROMPT_COMMAND="history -a; $PROMPT_COMMAND"` (bash) or `setopt INC_APPEND_HISTORY` (zsh) system-wide;
+  users can undo it.
 - Running more often sends `watch` and `new` sooner, but `spike` needs its 30 uses within one run.
 - Alerts go to syslog before the log, `new` ones last. Syslog can still lose them in a flood or an outage: forward
-  over RELP, or TCP, with a disk queue. While the log cannot be written, syslog gets the same alerts every run.
+  over RELP, or TCP, with a disk queue. While the log is full, syslog gets the same alerts every run.
 - Users can edit or turn off their own history; this is not an audit trail (use auditd).
   `shrink` catches bulk loss, not a few removed lines. A zsh set to drop repeats or not to append can raise it too.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`

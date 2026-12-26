@@ -11,7 +11,7 @@ M minutes) prints one line per alert and updates the baseline:
   watch    a command from --watch was used
   newuser  an account with no history on the last run now has some
   shrink   an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
-  skipped  a history file is not being checked (a link, unreadable, too big or not the account's own)
+  skipped  a history file or home is not being checked (a link, unreadable, too big or not the account's own)
 
 The --state file is the analysis: one JSON document per machine (schema
 "cmdhist/1": host, UTC time, command counts for the machine and each user,
@@ -79,12 +79,15 @@ def history_files(homes=None):
                 uid = os.stat(home).st_uid
             except OSError:
                 continue                                  # broken link or unreachable home
+            if not os.access(home, os.X_OK):              # e.g. NFS root_squash, even for root
+                out[os.path.join(home, ".")] = uid        # listed once, for read_history to refuse
+                continue
             for name in HISTORY_FILES:
                 p = os.path.join(home, name)
                 try:
                     st = os.lstat(p)
                 except OSError:
-                    continue                              # absent, or its folder cannot be opened: no skipped alert
+                    continue                              # absent, or in a closed subfolder: no skipped alert
                 if stat.S_ISDIR(st.st_mode):
                     continue
                 if stat.S_ISREG(st.st_mode) and st.st_uid == uid:
