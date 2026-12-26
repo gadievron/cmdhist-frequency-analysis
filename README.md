@@ -5,9 +5,10 @@ A simple vibe coded script to baseline shell commands for detection of oddities 
 Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
 
-- **First run:** counts each command in every user's shell history and saves the baseline
+- **First run:** counts each command in every user's shell history, saves the baseline and raises `baseline`
   (and reports `--watch` commands already in it, and skipped files).
 - **Each later run:** prints one line per alert, then updates the baseline:
+  - `baseline`: the state file was missing, so a new baseline was started
   - `new`: a command never seen before on this system
   - `spike`: used at least 30 times and at least 10x what its baseline share predicts
   - `watch`: a command from `--watch` was used
@@ -29,8 +30,10 @@ Run it once for the baseline, then again to recheck, e.g. from root's crontab ev
 (adjust the paths; on FreeBSD Python is usually `/usr/local/bin/python3`):
 
 ```
-*/10 * * * * /usr/bin/python3 /opt/cmdhist.py --watch ss,zz --state /var/lib/cmdhist.json --syslog >> /var/log/cmdhist.log
+*/10 * * * * /usr/bin/python3 /opt/cmdhist.py --watch ss,zz --state /var/lib/cmdhist.json --syslog >> /var/log/cmdhist.log || logger -p user.warning -t cmdhist.py "alert=failed"
 ```
+
+The last part tells syslog when a run fails. On Linux, start the command with `timeout 300` so a hung run fails too.
 
 The state file is mode 0644 for easy collection, but may hold a password mistyped at the prompt;
 if you collect it as root, start the cron line with `umask 077;` to make it 0600.
@@ -99,7 +102,11 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
   happen even to root, on network homes (NFS `root_squash`).
 - Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
   as `timeout`, so `--watch nmap` misses both.
-- Shells usually write history when a session ends, so commands can show up late.
+- Shells usually write history when a session ends, so commands can show up late. To save after each command,
+  set `PROMPT_COMMAND='history -a'` (bash) or `setopt INC_APPEND_HISTORY` (zsh) system-wide; users can undo it.
+- Running more often sends `watch` and `new` sooner, but `spike` needs its 30 uses within one run.
+- Alerts go to syslog before the log, `new` ones last. Syslog can still lose them in a flood or an outage: forward
+  over RELP, or TCP, with a disk queue. While the log cannot be written, syslog gets the same alerts every run.
 - Users can edit or turn off their own history; this is not an audit trail (use auditd).
   `shrink` catches bulk loss, not a few removed lines. A zsh set to drop repeats or not to append can raise it too.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`

@@ -5,6 +5,7 @@ The first run counts how often each command appears in every user's shell
 history and saves that as the baseline. Each later run (e.g. from cron every
 M minutes) prints one line per alert and updates the baseline:
 
+  baseline first run, or the state file was lost
   new      a command never seen before on this system
   spike    a command used far more than its baseline share predicts
   watch    a command from --watch was used
@@ -184,7 +185,7 @@ def check(prev, cur, watch, ignore=()):
     prev = prev or {"machine": {"commands": {}}, "users": {}}
     baseline = Counter(prev["machine"]["commands"])
     known = set(prev.get("seen", ())) | set(baseline)
-    alerts, delta = [], Counter()
+    alerts, delta = ["alert=baseline"] if first else [], Counter()
     for user, summary in sorted(cur["users"].items()):
         was = prev["users"].get(user, {})
         old = was.get("commands", {})
@@ -282,14 +283,14 @@ def main(argv=None):
     except (KeyError, TypeError, AttributeError) as e:    # absurdly deep JSON still gives a traceback
         ap.error("state file %s: malformed (%s: %s)" % (a.state, type(e).__name__, e))
 
-    for alert in alerts:                                  # before saving: a failed run repeats its alerts
-        print(now, cur["host"], "cmdhist:", alert)
+    # before saving: a failed run repeats its alerts. syslog first: a full or stalled log must not hold it up
     if alerts and a.syslog:
         import syslog
-        # own loop, so a failed print sends none; if the flush below fails, the next run sends these again
-        for alert in alerts:
+        for alert in sorted(alerts, key=lambda x: x.startswith("alert=new ")):    # a flood of new names goes last
             # escaped as on stdout: a path that is not UTF-8 must not stop the run
             syslog.syslog(syslog.LOG_WARNING, alert.encode(errors="backslashreplace").decode())
+    for alert in alerts:
+        print(now, cur["host"], "cmdhist:", alert)
     sys.stdout.flush()                                    # under cron output is buffered: fail now, not at exit
 
     try:
