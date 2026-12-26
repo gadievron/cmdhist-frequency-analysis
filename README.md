@@ -121,6 +121,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
 - Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
+- Users can slow a run by filling their history files (one user's eight full files took over a minute in our test).
+  If `timeout` then stops every run, nothing is checked: raise it, or lower `MAX_BYTES` so those files are skipped.
 
 ## License
 
