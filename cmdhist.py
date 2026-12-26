@@ -8,7 +8,7 @@ M minutes) prints one line per alert and updates the baseline:
   new      a command never seen before on this system
   spike    a command used far more than its baseline share predicts
   watch    a command from --watch was used
-  newuser  an account with no history before now has some
+  newuser  an account with no history on the last run now has some
   shrink   an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
   skipped  a history file is not being checked (a link, unreadable, too big or not the account's own)
 
@@ -60,7 +60,7 @@ WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "
 # with a flag not listed, its value is taken for the program: sudo -U bob, sudo --user bob, time -o file
 WRAPPER_ARG_FLAGS = {"sudo": {"-u", "-g", "-C", "-h", "-a", "-p"}, "doas": {"-u", "-C", "-a"},
                      "env": {"-u", "-C", "-a"}, "nice": {"-n"}, "exec": {"-a"}}  # flags that take a value
-# up to the first | ; or & that is not quoted or escaped
+# up to the first | ; or & that is not quoted or escaped; X=$(a;b) nc is cut at that ; so nc is missed
 FIRST_COMMAND = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^|;&])*""")
 
 
@@ -83,7 +83,7 @@ def history_files(homes=None):
                 try:
                     st = os.lstat(p)
                 except OSError:
-                    continue
+                    continue                              # absent, or its folder cannot be opened: no skipped alert
                 if stat.S_ISDIR(st.st_mode):
                     continue
                 if stat.S_ISREG(st.st_mode) and st.st_uid == uid:
@@ -256,7 +256,7 @@ def main(argv=None):
         except OSError as e:
             if a.file:
                 ap.error("%s: %s" % (path, e.strerror))
-            # its account may shrink now; once readable again, all its commands count as new uses
+            # its account may shrink now; once readable again, all its commands count as new uses (can hide a spike)
             print("cmdhist: skipped %s: %s" % (path, e.strerror), file=sys.stderr)
             skipped[path] = {"user": user_name(uid), "reason": e.strerror}
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -288,7 +288,8 @@ def main(argv=None):
         import syslog
         # own loop, so a failed print sends none; if the flush below fails, the next run sends these again
         for alert in alerts:
-            syslog.syslog(syslog.LOG_WARNING, alert)
+            # escaped as on stdout: a path that is not UTF-8 must not stop the run
+            syslog.syslog(syslog.LOG_WARNING, alert.encode(errors="backslashreplace").decode())
     sys.stdout.flush()                                    # under cron output is buffered: fail now, not at exit
 
     try:

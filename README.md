@@ -11,7 +11,7 @@ One file, Python 3 standard library only (tested on macOS and Ubuntu with Python
   - `new`: a command never seen before on this system
   - `spike`: used at least 30 times and at least 10x what its baseline share predicts
   - `watch`: a command from `--watch` was used
-  - `newuser`: an account with no history before now has some (e.g. a service account's first shell use)
+  - `newuser`: an account with no history on the last run now has some (e.g. a service account's first shell use)
   - `shrink`: an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
   - `skipped`: a history file is not being checked (a link, unreadable, too big or not the account's own);
     raised once, and again if the reason changes
@@ -90,6 +90,13 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - **Warning: a history file over 10 MB is skipped, so that history is not checked at all.** It raises
   `skipped` once (and may raise `shrink`), then only a note on stderr each run, which cron mails.
   To check larger files, raise `MAX_BYTES` in `cmdhist.py`.
+- Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
+  more than 10,000 distinct commands are skipped, so users cannot make root
+  read other files (`-f` files over these limits are an error).
+- A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
+  its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
+- A history in a folder that cannot be opened is missed without a `skipped` alert or note. This can
+  happen even to root, on network homes (NFS `root_squash`).
 - Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
   as `timeout`, so `--watch nmap` misses both.
 - Shells usually write history when a session ends, so commands can show up late.
@@ -98,11 +105,6 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`
   drop repeats, so compare machines knowing their history settings.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
-- A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
-  its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
-- Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
-  more than 10,000 distinct commands are skipped, so users cannot make root
-  read other files (`-f` files over these limits are an error).
 - Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
 
