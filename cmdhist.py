@@ -9,11 +9,12 @@ M minutes) prints one line per alert and updates the baseline:
   spike    a command used far more than its baseline share predicts
   watch    a command from --watch was used
   newuser  an account with no history before now has some
-  shrink   an account's history fell below half its last size (wiped, deleted or unreadable)
+  shrink   an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
+  skipped  a history file is not being checked (a link, unreadable, too big or not the account's own)
 
 The --state file is the analysis: one JSON document per machine (schema
 "cmdhist/1": host, UTC time, command counts for the machine and each user,
-and the commands seen on the machine before),
+the commands seen on the machine before, and the history files skipped),
 so files collected from many machines compare directly.
 
 Python 3 standard library only. Reads history files; writes only --state.
@@ -38,11 +39,12 @@ from collections import Counter
 SCHEMA = "cmdhist/1"
 SPIKE_MIN = 30          # a spike needs at least this many new uses
 SPIKE_FACTOR = 10       # and this many times the uses its baseline share predicts
-SHRINK = 0.5            # alert when an account's history falls below this share of its last size
+# catches bulk loss, not a few removed lines: those look like a shell's own trimming (zsh can drop about 20%)
+SHRINK = 0.75           # alert when an account's history falls below this share of its last size
 MAX_LINE = 1000         # only the start of a line is parsed: the program name is there
-# WARNING: a history file over this size is skipped, so that history is NOT checked (stderr says so
-# on every run). Raise it for accounts with very large histories: parse time grows with it, and any
-# user can fill a file up to it to slow root's run.
+# WARNING: a history file over this size is skipped, so that history is NOT checked (it raises
+# skipped once, and a note on stderr every run). Raise it for accounts with very large histories:
+# parse time grows with it, and any user can fill a file up to it to slow root's run.
 MAX_BYTES = 10 << 20
 MAX_COMMANDS = 10000    # files with more distinct commands are skipped too (they would flood alerts and the state)
 MAX_SEEN = 50000        # past this, commands no longer in any history are forgotten (they may alert as new again)
@@ -207,6 +209,9 @@ def check(prev, cur, watch, ignore=()):
         left = cur["users"].get(user, {}).get("total", 0)
         if left < SHRINK * summary["total"]:
             alerts.append("alert=shrink count=%d was=%d user=%s" % (left, summary["total"], user))
+    for path, why in sorted(cur.get("skipped", {}).items()):
+        if prev.get("skipped", {}).get(path) != why:      # once, until the reason changes
+            alerts.append("alert=skipped file=%s user=%s reason=%s" % (path, why["user"], why["reason"]))
     return alerts
 
 
@@ -241,7 +246,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
 
     files = {p: None for p in a.file} if a.file else history_files()
-    sources = []
+    sources, skipped = [], {}
     for path, uid in files.items():
         try:
             counts = Counter(filter(None, map(base_command, read_history(path, uid))))
@@ -253,8 +258,10 @@ def main(argv=None):
                 ap.error("%s: %s" % (path, e.strerror))
             # its account may shrink now; once readable again, all its commands count as new uses
             print("cmdhist: skipped %s: %s" % (path, e.strerror), file=sys.stderr)
+            skipped[path] = {"user": user_name(uid), "reason": e.strerror}
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     cur = build(sources, socket.gethostname(), now)
+    cur["skipped"] = skipped
 
     prev = None
     try:

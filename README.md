@@ -6,15 +6,18 @@ Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
 
 - **First run:** counts each command in every user's shell history and saves the baseline
-  (and reports `--watch` commands already in it).
+  (and reports `--watch` commands already in it, and skipped files).
 - **Each later run:** prints one line per alert, then updates the baseline:
   - `new`: a command never seen before on this system
   - `spike`: used at least 30 times and at least 10x what its baseline share predicts
   - `watch`: a command from `--watch` was used
   - `newuser`: an account with no history before now has some (e.g. a service account's first shell use)
-  - `shrink`: an account's history fell below half its last size (wiped, deleted or unreadable)
+  - `shrink`: an account lost over a quarter of its history since the last run (wiped, cut or unreadable)
+  - `skipped`: a history file is not being checked (a link, unreadable, too big or not the account's own);
+    raised once, and again if the reason changes
 
-Later runs print nothing when there is nothing to report.
+Later runs print nothing when there is nothing to report. Silence does not prove it is running: every
+successful run updates `time` in the state file, so flag any machine whose `time` is old.
 
 ## Use
 
@@ -40,6 +43,7 @@ Alert lines:
 2026-12-22T03:11:19Z web01 cmdhist: alert=spike cmd=git count=35 expected=0.4
 2026-12-22T03:11:19Z web01 cmdhist: alert=newuser count=3 user=postgres
 2026-12-22T03:11:19Z web01 cmdhist: alert=shrink count=0 was=812 user=bob
+2026-12-22T03:11:19Z web01 cmdhist: alert=skipped file=/home/bob/.bash_history user=bob reason=larger than 10 MB
 ```
 
 ## Options
@@ -68,7 +72,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
  "time": "2026-12-22T03:13:18Z",
  "machine": {"total": 1200, "unique": 80, "commands": {"cd": 467, "ss": 2}},
  "users":   {"bob": {"total": 935, "unique": 61, "commands": {"cd": 400, "ss": 2}}},
- "seen":    ["cd", "nmap", "ss"]
+ "seen":    ["cd", "nmap", "ss"],
+ "skipped": {"/home/amy/.bash_history": {"user": "amy", "reason": "larger than 10 MB"}}
 }
 ```
 
@@ -77,23 +82,26 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - A user's counts combine all their history files; the user is the file's owner. Time is UTC.
 - `seen` lists the commands seen before, so one that drops out of a full history file is not `new`
   when it comes back. Past 50,000 names, those no longer in any history are forgotten.
+- `skipped` lists the history files not checked on the last run, and why. A link shows as
+  `Too many levels of symbolic links`.
 
 ## Limits
 
-- **Warning: a history file over 10 MB is skipped, so that history is not checked at all.** Each run says
-  so only in a `skipped` note on stderr, which cron mails and the log above does not get. A file that grows
-  past the limit may also raise `shrink`, once. To check larger files, raise `MAX_BYTES` in `cmdhist.py`.
+- **Warning: a history file over 10 MB is skipped, so that history is not checked at all.** It raises
+  `skipped` once (and may raise `shrink`), then only a note on stderr each run, which cron mails.
+  To check larger files, raise `MAX_BYTES` in `cmdhist.py`.
 - Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
   as `timeout`, so `--watch nmap` misses both.
 - Shells usually write history when a session ends, so commands can show up late.
 - Users can edit or turn off their own history; this is not an audit trail (use auditd).
+  `shrink` catches bulk loss, not a few removed lines. A zsh set to drop repeats or not to append can raise it too.
 - Counts reflect what the shell keeps: bash `ignoredups`/`erasedups` and zsh `hist_ignore_all_dups`
   drop repeats, so compare machines knowing their history settings.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
-- A history file unreadable on one run may raise `shrink`; once readable again, its commands count as new uses,
-  so `watch`, `spike` or `newuser` may fire.
+- A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
+  its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
 - Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
-  more than 10,000 distinct commands are skipped with a note on stderr, so users cannot make root
+  more than 10,000 distinct commands are skipped, so users cannot make root
   read other files (`-f` files over these limits are an error).
 - Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
