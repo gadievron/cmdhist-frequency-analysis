@@ -21,6 +21,7 @@ Python 3 standard library only. Reads history files; writes only --state.
   cmdhist.py --watch ss,nc --state /var/lib/cmdhist.json [--syslog]
 """
 import argparse
+import contextlib
 import errno
 import glob
 import json
@@ -54,6 +55,8 @@ HISTORY_FILES = [".bash_history", ".zsh_history", ".histfile", ".history",
 WRAPPERS = {"sudo", "doas", "env", "nohup", "time", "command", "exec", "nice", "builtin", "noglob"}
 WRAPPER_ARG_FLAGS = {"sudo": {"-u", "-g", "-C", "-h", "-a", "-p"}, "doas": {"-u", "-C", "-a"},
                      "env": {"-u", "-C", "-a"}, "nice": {"-n"}, "exec": {"-a"}}  # flags that take a value
+# up to the first | ; or & that is not quoted or escaped
+FIRST_COMMAND = re.compile(r"""(?:"(?:\\.|[^"\\])*"|'[^']*'|\\.|[^|;&])*""")
 
 
 def history_files(homes=None):
@@ -98,7 +101,7 @@ def read_history(path, uid=None):
         data = f.read(MAX_BYTES + 1)                      # bounded: the file may grow or be a pipe
         if len(data) > MAX_BYTES:
             raise OSError(errno.EFBIG, "larger than %d MB" % (MAX_BYTES >> 20))
-        lines = data.decode("utf-8", "replace").splitlines()
+        lines = [b.decode("utf-8", "replace") for b in data.splitlines()]   # bytes: only \n and \r end a line
     cmds, parts = [], []
     for line in lines:
         if not parts:
@@ -118,18 +121,18 @@ def base_command(line):
     """The program a command line runs: skips VAR=x, sudo/env/etc. and paths.
     Whitespace and non-printable characters become '?', so each alert stays one line
     and shows what it holds."""
-    first = re.split(r"\|\||&&|[|;&]", line.strip()[:MAX_LINE], maxsplit=1)[0].strip()
+    first = FIRST_COMMAND.match(line.strip()[:MAX_LINE])[0]
     try:
         toks = shlex.split(first)
     except ValueError:
         toks = first.split()
     i, wrapper = 0, ""
     while i < len(toks):
-        t = toks[i]
+        t = re.split("[<>]", toks[i].strip("()"))[0] or toks[i]   # (nc), nc>file
         if re.match(r"[A-Za-z_]\w*=", t):
             i += 1
-        elif t in WRAPPERS:
-            wrapper, i = t, i + 1
+        elif os.path.basename(t) in WRAPPERS:
+            wrapper, i = os.path.basename(t), i + 1
         elif wrapper == "command" and t in ("-v", "-V"):
             return wrapper                                # only looks the name up
         elif wrapper and t.startswith("-"):
@@ -210,10 +213,8 @@ def save(path, doc):
             json.dump(doc, f, indent=1, sort_keys=True)
         os.replace(tmp, path)
     except BaseException:
-        try:
+        with contextlib.suppress(OSError):                # keep the original error
             os.unlink(tmp)                                # only the file this run created
-        except OSError:
-            pass                                          # keep the original error
         raise
 
 
