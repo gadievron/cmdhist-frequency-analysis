@@ -6,7 +6,7 @@ Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
 
 - **First run:** counts each command in every user's shell history, saves the baseline and raises `baseline`
-  (and reports `--watch` commands already in it, and skipped files).
+  (and reports `--watch` commands already in it, and skipped files and homes).
 - **Each later run:** prints one line per alert, then updates the baseline:
   - `baseline`: the state file was missing, so a new baseline was started
   - `new`: a command never seen before on this system
@@ -90,7 +90,7 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - A user's counts combine all their history files; the user is the file's owner. Time is UTC.
 - `seen` lists the commands seen before, so one that drops out of a full history file is not `new`
   when it comes back. Past 50,000 names, those no longer in any history are forgotten.
-- `skipped` lists the history files not checked on the last run, and why. A link shows as
+- `skipped` lists the history files and homes not checked on the last run, and why. A link shows as
   `Too many levels of symbolic links`.
 
 ## Limits
@@ -103,9 +103,9 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
   read other files (`-f` files over these limits are an error).
 - A history file unreadable on one run raises `skipped` and may raise `shrink`; once readable again,
   its commands count as new uses, so `watch`, `spike` or `newuser` may fire.
-- A home that cannot be opened raises `skipped` as `/home/bob/.`: most other homes when not run as root, and
-  even for root on network homes (NFS `root_squash`). A closed folder inside a home, such as `.config`, is
-  missed without an alert.
+- A home that cannot be opened raises `skipped` once as `/home/bob/.`, then only a note on stderr each run, which
+  cron mails. Expect it for other accounts' homes when not run as root, and even as root on network homes
+  (NFS `root_squash`). A closed folder inside a home, such as `.config`, is missed without an alert.
 - Only the first command on a line is counted: `cd /tmp && nmap` counts as `cd`, and `timeout 5 nmap`
   as `timeout`, so `--watch nmap` misses both.
 - Shells usually write history when a session ends, so commands can show up late. To save after each command,
@@ -121,7 +121,7 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - Full history files drop old lines; a use that coincides with an old one dropping off is missed.
 - Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
-- Users can slow a run by filling their history files (one user's eight full files took over a minute in our test).
+- Users can slow a run, and make it use a lot of memory, by filling their history files.
   If `timeout` then stops every run, nothing is checked: raise it, or lower `MAX_BYTES` so those files are skipped.
 
 ## License

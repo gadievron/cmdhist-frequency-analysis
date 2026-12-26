@@ -15,7 +15,7 @@ M minutes) prints one line per alert and updates the baseline:
 
 The --state file is the analysis: one JSON document per machine (schema
 "cmdhist/1": host, UTC time, command counts for the machine and each user,
-the commands seen on the machine before, and the history files skipped),
+the commands seen on the machine before, and the history files and homes skipped),
 so files collected from many machines compare directly.
 
 Python 3 standard library only. Reads history files; writes only --state.
