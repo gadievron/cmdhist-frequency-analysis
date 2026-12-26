@@ -13,7 +13,7 @@ M minutes) prints one line per alert and updates the baseline:
 
 The --state file is the analysis: one JSON document per machine (schema
 "cmdhist/1": host, UTC time, command counts for the machine and each user,
-and every command ever seen on the machine),
+and the commands seen on the machine before),
 so files collected from many machines compare directly.
 
 Python 3 standard library only. Reads history files; writes only --state.
@@ -45,6 +45,7 @@ MAX_LINE = 1000         # only the start of a line is parsed: the program name i
 # user can fill a file up to it to slow root's run.
 MAX_BYTES = 10 << 20
 MAX_COMMANDS = 10000    # files with more distinct commands are skipped too (they would flood alerts and the state)
+MAX_SEEN = 50000        # past this, commands no longer in any history are forgotten (they may alert as new again)
 
 HOMES = ["/root", "/var/root", "/home/*", "/Users/*", "~"]
 HISTORY_FILES = [".bash_history", ".zsh_history", ".histfile", ".history",
@@ -260,6 +261,8 @@ def main(argv=None):
         seen = set(cur["machine"]["commands"])
         if prev:
             seen.update(prev.get("seen", ()), prev["machine"]["commands"])
+        if len(seen) > MAX_SEEN:
+            seen = set(cur["machine"]["commands"])
         cur["seen"] = sorted(seen)
     except (OSError, ValueError) as e:
         ap.error("state file %s: %s" % (a.state, e))

@@ -75,8 +75,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - Counts are per program: `sudo`, `env`, `VAR=x` prefixes and paths are stripped, so
   `/usr/sbin/ss -tlnp` and `sudo ss` both count as `ss`.
 - A user's counts combine all their history files; the user is the file's owner. Time is UTC.
-- `seen` lists every command ever seen on the machine, so one that drops out of a full history
-  file is not `new` when it comes back.
+- `seen` lists the commands seen before, so one that drops out of a full history file is not `new`
+  when it comes back. Past 50,000 names, those no longer in any history are forgotten.
 
 ## Limits
 
@@ -93,7 +93,8 @@ History moved elsewhere with `HISTFILE` is not found; pass it with `-f`.
 - A history file unreadable on one run raises `shrink`, then `newuser` when it is readable again.
 - Found history files that are symlinks, not owned by the home's account, over 10 MB, or with
   more than 10,000 distinct commands are skipped with a note on stderr, so users cannot make root
-  read other files or flood the alerts and state (`-f` files over these limits are an error).
+  read other files (`-f` files over these limits are an error).
+- Made-up names can still raise up to 10,000 `new` alerts per history file on each run: rotate the log by size.
 - A hung network-mounted home blocks the run; check that runs are not piling up.
 
 ## License
