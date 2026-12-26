@@ -180,7 +180,7 @@ def check(prev, cur, watch, ignore=()):
         if not first and summary["total"] and not was.get("total"):
             alerts.append("alert=newuser count=%d user=%s" % (summary["total"], user))
         for cmd, n in sorted(summary["commands"].items()):
-            d = n if first else n - old.get(cmd, 0)
+            d = n - old.get(cmd, 0)
             if d <= 0:
                 continue
             delta[cmd] += d
@@ -255,16 +255,15 @@ def main(argv=None):
                 prev = json.load(f)
             if not isinstance(prev, dict) or prev.get("schema") != SCHEMA:
                 raise ValueError("not a %s document" % SCHEMA)
-        try:
-            alerts = check(prev, cur, a.watch, a.ignore)
-            seen = set(cur["machine"]["commands"])
-            if prev:
-                seen.update(prev.get("seen", ()), prev["machine"]["commands"])
-            cur["seen"] = sorted(seen)
-        except (KeyError, TypeError, AttributeError) as e:
-            raise ValueError("malformed (%s: %s)" % (type(e).__name__, e))
+        alerts = check(prev, cur, a.watch, a.ignore)
+        seen = set(cur["machine"]["commands"])
+        if prev:
+            seen.update(prev.get("seen", ()), prev["machine"]["commands"])
+        cur["seen"] = sorted(seen)
     except (OSError, ValueError) as e:
         ap.error("state file %s: %s" % (a.state, e))
+    except (KeyError, TypeError, AttributeError) as e:
+        ap.error("state file %s: malformed (%s: %s)" % (a.state, type(e).__name__, e))
 
     for alert in alerts:                                  # before saving: a failed run repeats its alerts
         print(now, cur["host"], "cmdhist:", alert)
