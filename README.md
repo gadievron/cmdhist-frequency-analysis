@@ -2,8 +2,8 @@
 
 A simple vibe coded script to baseline shell commands for detection of oddities and anomalies, for ARTEX and AoF detection.
 
-An alert is a lead, not proof of compromise: `ss` and `zz` below are only examples, and common on some machines.
-Compare across your fleet before acting.
+An alert is a smell to look into, not proof of compromise. `ss` and `zz` below are examples based on how ARTEX works,
+and can be noisy: compare across your fleet before acting.
 
 Baselines shell command usage on a system, then alerts on changes.
 One file, Python 3 standard library only (tested on macOS and Ubuntu with Python 3.9, 3.12 and 3.14; written for BSD too).
